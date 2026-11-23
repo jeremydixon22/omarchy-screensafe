@@ -35,9 +35,12 @@ def text(value, budget):
 
 def record(data):
     fields = {'event', 'mode', 'pack', 'session', 'durationMs', 'code', 'head', 'tail', 'overflow', 'timeMs', 'route', 'origin'}
-    if not isinstance(data, dict) or set(data) != fields:
+    if not isinstance(data, dict):
         raise ValueError('invalid diagnostic fields')
-    if data['event'] not in ('start', 'exit') or data['mode'] not in ('fullscreen', 'live-preview'):
+    is_recovery = data.get('event') == 'video-recovery'
+    if set(data) != (fields | {'recovery'} if is_recovery else fields):
+        raise ValueError('invalid diagnostic fields')
+    if data['event'] not in ('start', 'exit', 'video-recovery') or data['mode'] not in ('fullscreen', 'live-preview'):
         raise ValueError('invalid diagnostic event')
     if data['route'] not in ('renderer','prepared','video-hardware','video-software') or data['origin'] not in ('idle','preview','settings','fallback'):
         raise ValueError('invalid diagnostic route')
@@ -60,6 +63,15 @@ def record(data):
     identity = 'builtin:' + pack.name if builtin else 'custom:' + hashlib.sha256(data['pack'].encode()).hexdigest()[:16]
     result = {k:data[k] for k in ('event', 'mode', 'session', 'durationMs', 'code', 'overflow', 'route', 'origin')}
     result.update(schema=1, time=datetime.datetime.fromtimestamp(data['timeMs']/1000, datetime.timezone.utc).isoformat(timespec='milliseconds'), pack=identity)
+    if is_recovery:
+        recovery = data['recovery']
+        if (data['route'] != 'video-hardware' or data['code'] or data['head'] or data['tail'] or data['overflow']
+                or not isinstance(recovery, dict) or set(recovery) != {'phase', 'frame', 'request'}
+                or recovery['phase'] not in ('attempted', 'recovered', 'failed', 'rate-limited')
+                or type(recovery['frame']) is not int or not 0 <= recovery['frame'] < 65535
+                or type(recovery['request']) is not int or not 0 <= recovery['request'] <= 4294967295):
+            raise ValueError('invalid diagnostic recovery')
+        result['recovery'] = recovery
     try:
         with (ROOT/'manifest.json').open('rb') as source:
             manifest = json.loads(source.read(4096))

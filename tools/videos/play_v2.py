@@ -6,7 +6,7 @@ This does not install, change preferences or enable the offline-approval player.
 """
 import argparse
 import array
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextlib import nullcontext
 import fcntl
 import json
@@ -31,6 +31,8 @@ SEALS = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEA
 CACHE_FRAMES = 12
 FRAME_DEADLINE = 5
 RECOVERY = 0x80000000
+RECOVERY_WINDOW = 5
+RECOVERY_LIMIT = 2
 DEFAULT_VIDEOS = Path(__file__).resolve().parents[2] / 'packs/videos/examples'
 LIBRARY_SCAN_LIMIT = 4096
 
@@ -311,7 +313,7 @@ class StreamFrames(Frames):
 
 def serve(channel, renderer, delivery='pipe', hardware=None):
     frames=StreamFrames(hardware) if delivery=='pipe' else Frames(hardware);requests=0;failures=0;reported=None
-    recovery_attempts=0;last_stream=None
+    recovery_attempts=0;recent_recoveries=deque();last_stream=None
     try:
         while True:
             try:data,ancillary,flags,_=channel.recvmsg(REQUEST.size,socket.CMSG_SPACE(4*4),socket.MSG_CMSG_CLOEXEC)
@@ -335,9 +337,15 @@ def serve(channel, renderer, delivery='pipe', hardware=None):
                 if reserved:
                     budget=reserved^RECOVERY
                     if (not 1<=budget<=FRAME_DEADLINE*1000 or hardware is None or delivery!='pipe'
-                            or recovery_attempts or previous_stream is None or previous_stream[:2]!=(stamp(descriptors[0]),target)):
+                            or previous_stream is None or previous_stream[:2]!=(stamp(descriptors[0]),target)):
                         raise ValueError('invalid bounded video recovery request')
-                    recovery_deadline=min(time.monotonic()+budget/1000,previous_stream[2])
+                    now=time.monotonic()
+                    while recent_recoveries and now-recent_recoveries[0]>=RECOVERY_WINDOW:
+                        recent_recoveries.popleft()
+                    if len(recent_recoveries)>=RECOVERY_LIMIT:
+                        raise ValueError('video recovery rate limit exceeded')
+                    recent_recoveries.append(now)
+                    recovery_deadline=min(now+budget/1000,previous_stream[2])
                     recovery_attempts+=1
                     print(f'screensafe-video: one fresh confined hardware decoder attempt for frame {target}',file=__import__('sys').stderr,flush=True)
                 requests+=1

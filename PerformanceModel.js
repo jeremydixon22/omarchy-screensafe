@@ -42,3 +42,31 @@ function videoStatus(text) {
   }
   return ""
 }
+
+// Read only complete, fixed-format recovery lines from a bounded chunk.
+// Null means the preceding line was clipped and must be skipped.
+function videoRecoveryChunk(remainder, data) {
+  if (data.length > 8192) {
+    remainder = null
+    data = data.slice(-8192)
+  }
+  var lines = data.split("\n")
+  if (remainder === null) {
+    if (lines.length === 1) return { remainder: null, events: [] }
+    lines.shift()
+  } else {
+    lines[0] = remainder + lines[0]
+  }
+  var tail = lines.pop()
+  var events = []
+  for (var i = 0; i < lines.length && events.length < 8; i++) {
+    var line = lines[i]
+    if (line.length > 96 || !line.startsWith("screensafe-recovery: ")) continue
+    var match = /^screensafe-recovery: (attempted|recovered|failed|rate-limited) (\d{1,5}) (\d{1,10}) (\d{1,15})$/.exec(line)
+    if (!match) continue
+    var frame = Number(match[2]), request = Number(match[3]), timeMs = Number(match[4])
+    if (frame >= 65535 || request > 4294967295 || timeMs > 253402300799999) continue
+    events.push({ phase: match[1], frame: frame, request: request, timeMs: timeMs })
+  }
+  return { remainder: tail.length <= 96 ? tail : null, events: events }
+}

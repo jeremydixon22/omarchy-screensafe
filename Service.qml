@@ -121,7 +121,7 @@ Item {
     return lines[lines.length - 1]
   }
 
-  // Rare lifecycle events only. A separate, deadline-bounded writer owns the
+  // Rare lifecycle and recovery events only. A separate, deadline-bounded writer owns the
   // fixed private log directory; the renderer/codec gain no filesystem access.
   property var diagnosticQueue: []
   property string diagnosticPending: ""
@@ -138,14 +138,16 @@ Item {
   property string liveDiagnosticPack: ""
   readonly property string diagnosticsDirectory: (root.stateHome.charAt(0) === "/" ? root.stateHome : root.home + "/.local/state") + "/screensafe/diagnostics"
 
-  function recordDiagnostic(event, mode, path, session, began, code, errors, overflow, route, origin) {
+  function recordDiagnostic(event, mode, path, session, began, code, errors, overflow, route, origin, recovery) {
     var output = String(errors || "")
-    var record = JSON.stringify({ event: event, mode: mode, pack: String(path).slice(0, 4096),
-      session: session, durationMs: Math.max(0, Math.min(604800000, Math.round(Date.now() - began))),
-      timeMs: Date.now(), route: route, origin: origin,
-      code: code, head: output.slice(0, 1024), tail: output.slice(-4096), overflow: !!overflow })
+    var at = recovery ? recovery.timeMs : Date.now()
+    var fields = { event: event, mode: mode, pack: String(path).slice(0, 4096),
+      session: session, durationMs: Math.max(0, Math.min(604800000, Math.round(at - began))),
+      timeMs: at, route: route, origin: origin,
+      code: code, head: output.slice(0, 1024), tail: output.slice(-4096), overflow: !!overflow }
+    if (recovery) fields.recovery = { phase: recovery.phase, frame: recovery.frame, request: recovery.request }
     // Do not let a burst of panel previews grow the shell's memory or block it.
-    root.diagnosticQueue = root.diagnosticQueue.slice(-7).concat([record])
+    root.diagnosticQueue = root.diagnosticQueue.slice(-7).concat([JSON.stringify(fields)])
     root.nextDiagnostic()
   }
   function nextDiagnostic() {
@@ -979,9 +981,33 @@ Item {
     property bool retainOnOverflow: false
     property string text: ""
     property bool over: false
-    function reset() { text = ""; over = false }
+    property bool trackRecovery: false
+    property var recoveryRemainder: ""
+    property var recentRecoveryRecords: []
+    signal recoveryRead(var event)
+    function reset() {
+      text = ""
+      over = false
+      recoveryRemainder = ""
+      recentRecoveryRecords = []
+    }
+    function readRecovery(data) {
+      var parsed = PerformanceModel.videoRecoveryChunk(recoveryRemainder, data)
+      recoveryRemainder = parsed.remainder
+      if (parsed.events.length === 0) return
+      // Protect the diagnostic writer independently of the renderer's budget.
+      // Use arrival time here, never the timestamp supplied on stderr.
+      var now = Date.now()
+      var recent = recentRecoveryRecords.filter(at => at <= now && now - at < 5000)
+      for (var i = 0; i < parsed.events.length && recent.length < 8; i++) {
+        recent.push(now)
+        recoveryRead(parsed.events[i])
+      }
+      recentRecoveryRecords = recent
+    }
     splitMarker: ""
     onRead: data => {
+      if (trackRecovery) readRecovery(data)
       if (over) return
       if (text.length + data.length > limit) {
         over = true
@@ -1100,7 +1126,15 @@ Item {
     clearEnvironment: true
     stdinEnabled: true
     stdout: BoundedOutput { id: liveOut; limit: 4096 }
-    stderr: BoundedOutput { id: liveErr; limit: 16384; retainOnOverflow: true; onTextChanged: root.observeVideoOutput(text) }
+    stderr: BoundedOutput {
+      id: liveErr
+      limit: 16384
+      retainOnOverflow: true
+      trackRecovery: root.liveRoute === "video-hardware"
+      onTextChanged: root.observeVideoOutput(text)
+      onRecoveryRead: event => root.recordDiagnostic("video-recovery", "live-preview", root.liveDiagnosticPack,
+        root.liveSession, root.liveStartedAt, 0, "", false, root.liveRoute, "settings", event)
+    }
     // The one that was running has gone: start the one waiting, if any, now that it's safe to.
     onExited: function(code) {
       root.recordDiagnostic("exit", "live-preview", root.liveDiagnosticPack, root.liveSession, root.liveStartedAt, code, liveErr.text, liveErr.over, root.liveRoute, "settings")
@@ -1119,7 +1153,15 @@ Item {
     clearEnvironment: true
     stdout: BoundedOutput { id: rendererOut; limit: 4096; onTextChanged: root.observePreparationOutput(text) }
     // Only its last line is shown, when it fails; a renderer that says more is cut off, but keeps running.
-    stderr: BoundedOutput { id: rendererErr; limit: 65536; retainOnOverflow: true; onTextChanged: root.observeVideoOutput(text) }
+    stderr: BoundedOutput {
+      id: rendererErr
+      limit: 65536
+      retainOnOverflow: true
+      trackRecovery: root.rendererRoute === "video-hardware"
+      onTextChanged: root.observeVideoOutput(text)
+      onRecoveryRead: event => root.recordDiagnostic("video-recovery", "fullscreen", root.launching,
+        root.rendererSession, root.rendererStartedAt, 0, "", false, root.rendererRoute, root.rendererOrigin, event)
+    }
     onExited: function(code) { root.rendererExited(code, rendererErr.text) }
   }
 

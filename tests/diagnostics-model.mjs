@@ -42,7 +42,7 @@ assert.equal(JSON.parse(context.root.diagnosticQueue.at(-1)).session,'s-39');
 const reader = source.slice(source.indexOf('  component BoundedOutput:'), source.indexOf('    id: diagnosticProc'));
 const onRead = reader.match(/onRead: data => \{([\s\S]*?)\n    \}/)[1];
 for(const retain of [false,true]) {
-  const state={text:'original cause\n',over:false,limit:32,retainOnOverflow:retain,process:retain?null:{running:true}};
+  const state={text:'original cause\n',over:false,limit:32,retainOnOverflow:retain,process:retain?null:{running:true},trackRecovery:false};
   vm.createContext(state);
   vm.runInContext(`(function(data){${onRead}})('x'.repeat(10000))`,state);
   assert.equal(state.over,true);
@@ -52,4 +52,33 @@ for(const retain of [false,true]) {
   vm.runInContext(`(function(data){${onRead}})('more')`,state);
   assert.equal(state.text,previous,'overflow never keeps accumulating output');
 }
-console.log('First failure survives fallback; cancellation stays quiet; diagnostic queue stays bounded.');
+
+const readRecovery = reader.match(/    function readRecovery\(data\) \{[\s\S]*?\n    \}/)[0];
+const performance = fs.readFileSync(new URL('../PerformanceModel.js', import.meta.url), 'utf8').replace(/^\.pragma library\s*/,'');
+const model = vm.createContext({});
+vm.runInContext(performance, model);
+const events = [];
+const live = vm.createContext({
+  Date, PerformanceModel:model, trackRecovery:true, over:true, text:'retained excerpt',
+  recoveryRemainder:'', recentRecoveryRecords:[], recoveryRead:event=>events.push(event),
+});
+vm.runInContext(readRecovery, live);
+const receive = vm.runInContext(`(function(data){${onRead}})`,live);
+receive('screensafe-recovery: attempted 1130');
+assert.equal(events.length,0,'no event until the whole line arrives');
+receive(' 42 1795450000000\nscreensafe-recovery: recovered 1130 42 1795450000042\n');
+receive('x'.repeat(200) + 'screensafe-recovery: failed 1130 42 1795450000050\n');
+receive('screensafe-recovery: failed 65535 42 1795450000050\n');
+assert.deepEqual(events.map(r=>r.phase),['attempted','recovered']);
+assert.equal(live.text,'retained excerpt','events arrive after ordinary stderr has overflowed');
+assert.equal(events[1].timeMs-events[0].timeMs,42,'keep the renderer timestamp across queued log writes');
+receive('screensafe-recovery: attempted 1 7 1795450000100\n'.repeat(30));
+receive('screensafe-recovery: attempted 1 8 1795450000101\n');
+assert.equal(events.length,8,'even repeated valid markers cannot flood the writer');
+context.root.diagnosticQueue=[];
+context.recordDiagnostic('video-recovery','fullscreen','/videos','s-1',1795449999900,0,'',false,'video-hardware','preview',events[0]);
+const saved=JSON.parse(context.root.diagnosticQueue[0]);
+assert.equal(saved.timeMs,1795450000000);
+assert.equal(saved.durationMs,100);
+assert.deepEqual(saved.recovery,{phase:'attempted',frame:1130,request:42});
+console.log('Failure, cancellation, and live recovery diagnostics stay bounded.');

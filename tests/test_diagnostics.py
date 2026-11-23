@@ -69,6 +69,25 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertIn('s-29', [r['session'] for r in records])
             self.assertNotIn('s-0', [r['session'] for r in records])
 
+    def test_recovery_is_written_as_a_fixed_timestamped_event(self):
+        recovery = {'phase':'recovered', 'frame':1130, 'request':42}
+        sample = event(event='video-recovery', code=0, recovery=recovery, timeMs=1795450000042)
+        p = self.cli(sample)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        r = json.loads((self.logs/'events.jsonl').read_text())
+        self.assertEqual(r['recovery'], recovery)
+        self.assertEqual(r['time'], '2026-11-23T16:06:40.042+00:00')
+        self.assertEqual(r['session'], sample['session'])
+        for changes in [
+            {'route':'video-software'}, {'head':'unexpected text'},
+            {'recovery':recovery | {'request':2**32}},
+            {'recovery':recovery | {'frame':65535}},
+            {'recovery':recovery | {'phase':'other'}},
+            {'recovery':recovery | {'path':'/tmp/unsafe'}},
+        ]:
+            with self.subTest(changes=changes):
+                self.assertEqual(self.cli(sample | changes).returncode,1)
+
     def test_log_paths_symlinks_hardlinks_and_nonprivate_files_are_refused(self):
         victim = self.base/'victim'
         victim.write_bytes(b'keep'); victim.chmod(0o600)

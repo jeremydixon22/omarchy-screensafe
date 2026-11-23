@@ -3,19 +3,20 @@
 //! entering the ordinary compositor and its runtime flash guard.
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::AsFd;
 use std::os::unix::fs::{FileExt, FileTypeExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAGIC: u32 = 0x32565353;
 // A recovery request retains the same input descriptor/frame and carries only
 // its remaining time budget. All other previously-reserved values stay invalid.
 const RECOVERY: u32 = 0x8000_0000;
+const RECOVERY_WINDOW: Duration = Duration::from_secs(5);
+const RECOVERY_LIMIT: usize = 2;
 static CLIENT: OnceLock<Mutex<Client>> = OnceLock::new();
 static CONTROL_INPUT: OnceLock<File> = OnceLock::new();
 
@@ -53,6 +54,30 @@ pub fn available() -> bool {
     CLIENT.get().is_some()
 }
 
+#[derive(Default)]
+struct RecoveryWindow(VecDeque<Instant>);
+
+impl RecoveryWindow {
+    fn claim(&mut self, now: Instant) -> bool {
+        while self.0.front().is_some_and(|at| now.duration_since(*at) >= RECOVERY_WINDOW) {
+            self.0.pop_front();
+        }
+        if self.0.len() == RECOVERY_LIMIT {
+            return false;
+        }
+        self.0.push_back(now);
+        true
+    }
+}
+
+fn recovery_event(phase: &str, frame: u16, request: u32) {
+    let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else { return };
+    // One small write on stderr, which the broker also uses. The shell only
+    // recognizes the fixed phase and integer fields of this single line.
+    let line = format!("screensafe-recovery: {phase} {frame} {request} {}\n", elapsed.as_millis());
+    let _ = std::io::stderr().lock().write_all(line.as_bytes());
+}
+
 struct Client {
     channel: UnixStream,
     sequence: u32,
@@ -60,7 +85,7 @@ struct Client {
     failure_reason: Option<String>,
     pipe: bool,
     recovery_allowed: bool,
-    recovery_used: bool,
+    recovery_window: RecoveryWindow,
     short_stream: bool,
     cache: VecDeque<(u64, u16, Vec<u8>)>,
     pixel_deadline: Duration,
@@ -92,7 +117,7 @@ pub fn initialize() -> Result<(), String> {
             failure_reason: None,
             pipe,
             recovery_allowed: pipe && std::env::var("SCREENSAFE_SSV2_RECOVERY").as_deref() == Ok("1"),
-            recovery_used: false,
+            recovery_window: RecoveryWindow::default(),
             short_stream: false,
             cache: VecDeque::new(),
             pixel_deadline: Duration::from_secs(5),
@@ -117,16 +142,26 @@ impl Client {
         let deadline = Instant::now() + self.pixel_deadline;
         self.short_stream = false;
         let mut result = self.request(file, frame, width, height, identity, deadline, false);
-        if self.short_stream && self.recovery_allowed && !self.recovery_used {
-            self.recovery_used = true;
+        if self.short_stream && self.recovery_allowed {
+            let request = self.sequence;
             let first = result.as_ref().err().cloned().unwrap_or_else(|| "pixel stream ended early".into());
-            result = self.request(file, frame, width, height, identity, deadline, true);
-            match &result {
-                Ok(_) => tell!("screensafe: video frame {frame} recovered with a fresh confined hardware decoder"),
-                Err(error) => {
-                    self.failed = true;
-                    result = Err(format!("{first}; one decoder recovery failed: {}", error.chars().take(300).collect::<String>()));
+            if self.recovery_window.claim(Instant::now()) {
+                recovery_event("attempted", frame, request);
+                result = self.request(file, frame, width, height, identity, deadline, true);
+                match &result {
+                    Ok(_) => {
+                        recovery_event("recovered", frame, request);
+                        tell!("screensafe: video frame {frame} recovered with a fresh confined hardware decoder");
+                    }
+                    Err(error) => {
+                        recovery_event("failed", frame, request);
+                        self.failed = true;
+                        result = Err(format!("{first}; one decoder recovery failed: {}", error.chars().take(300).collect::<String>()));
+                    }
                 }
+            } else {
+                recovery_event("rate-limited", frame, request);
+                result = Err(format!("{first}; two decoder recoveries already attempted in five seconds"));
             }
         }
         if self.failed {
@@ -289,7 +324,7 @@ mod tests {
                 failure_reason: None,
                 pipe: false,
                 recovery_allowed: false,
-                recovery_used: false,
+                recovery_window: RecoveryWindow::default(),
                 short_stream: false,
                 cache: VecDeque::new(),
                 pixel_deadline: Duration::from_millis(50),
@@ -373,7 +408,7 @@ mod tests {
             let result = client.frame(&source, 7, 2, 2, 99);
             assert_eq!(result.is_err(), partial);
             if partial {
-                assert!(!client.recovery_used, "a timed-out stream must not be retried");
+                assert!(client.recovery_window.0.is_empty(), "a timed-out stream must not be retried");
                 let error = result.as_ref().unwrap_err().clone();
                 let sequence = client.sequence;
                 assert_eq!(client.frame(&source, 8, 2, 2, 99).unwrap_err(), error, "prefetch fallout must retain the original failure");
@@ -436,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn hardware_recovers_one_short_stream_only_and_never_caches_partial_pixels() {
+    fn hardware_recovers_two_short_streams_and_rate_limits_the_third() {
         let (mut client, peer) = pair();
         client.pipe = true;
         client.recovery_allowed = true;
@@ -453,18 +488,42 @@ mod tests {
             let later = request_words(&peer);
             assert_eq!(later[2..], [8, 0]);
             truncated(&peer, later, Duration::ZERO);
+            let retry = request_words(&peer);
+            assert_eq!(retry[2], 8);
+            assert_ne!(retry[3] & RECOVERY, 0);
+            snapshot(&peer, retry, "valid");
+            let third = request_words(&peer);
+            assert_eq!(third[2..], [9, 0]);
+            truncated(&peer, third, Duration::ZERO);
         });
         let input = File::open("/dev/null").unwrap();
         assert_eq!(client.frame(&input, 7, 2, 2, 1).unwrap(), vec![127; 16]);
-        assert!(client.recovery_used && !client.failed);
+        assert_eq!(client.recovery_window.0.len(), 1);
+        assert!(!client.failed);
         assert!(client.channel.write_timeout().unwrap().unwrap() <= Duration::from_secs(2), "the existing write cap must not grow");
         assert_eq!(client.frame(&input, 7, 2, 2, 1).unwrap(), vec![127; 16]);
-        let error = client.frame(&input, 8, 2, 2, 1).unwrap_err();
+        assert_eq!(client.frame(&input, 8, 2, 2, 1).unwrap(), vec![127; 16]);
+        let error = client.frame(&input, 9, 2, 2, 1).unwrap_err();
         assert!(error.contains("ended early"));
-        assert_eq!(client.sequence, 3, "the session allowance cannot reset on the next frame");
-        assert_eq!(client.frame(&input, 9, 2, 2, 1).unwrap_err(), error);
-        assert_eq!(client.sequence, 3, "the original cause stays sticky after the second failure");
+        assert!(error.contains("two decoder recoveries already attempted in five seconds"));
+        assert_eq!(client.sequence, 5, "the third short stream must not send a recovery request");
+        assert_eq!(client.frame(&input, 10, 2, 2, 1).unwrap_err(), error);
+        assert_eq!(client.sequence, 5, "the original cause stays sticky after fallback");
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn recovery_window_expires_attempts_individually_and_reopens_after_idle_time() {
+        let mut window = RecoveryWindow::default();
+        let began = Instant::now();
+        let mut claim = |ms| window.claim(began + Duration::from_millis(ms));
+        assert!(claim(0));
+        assert!(claim(4000));
+        assert!(!claim(4999));
+        assert!(claim(5000));
+        assert!(!claim(6000), "an attempt four seconds into the first window still counts");
+        assert!(claim(3_600_000), "there is no lifetime limit");
+        assert!(claim(3_601_000));
     }
 
     #[test]
@@ -474,7 +533,7 @@ mod tests {
         let worker = std::thread::spawn(move || truncated(&peer, request_words(&peer), Duration::ZERO));
         let input = File::open("/dev/null").unwrap();
         assert!(client.frame(&input, 7, 2, 2, 1).unwrap_err().contains("pixel stream ended early"));
-        assert!(client.failed && !client.recovery_used && client.cache.is_empty());
+        assert!(client.failed && client.recovery_window.0.is_empty() && client.cache.is_empty());
         assert_eq!(client.sequence, 1);
         worker.join().unwrap();
     }
@@ -605,7 +664,7 @@ mod tests {
             assert!(client.frame(&source, 7, 2, 2, 100).is_err(), "{case}");
             assert!(client.failed, "{case}");
             assert!(client.cache.is_empty(), "{case}");
-            assert!(!client.recovery_used, "hostile metadata must never trigger recovery: {case}");
+            assert!(client.recovery_window.0.is_empty(), "hostile metadata must never trigger recovery: {case}");
             assert_eq!(client.sequence, 1, "{case}");
             worker.join().unwrap();
         }

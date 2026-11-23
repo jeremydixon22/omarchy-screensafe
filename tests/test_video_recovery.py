@@ -1,4 +1,4 @@
-"""Exercise the actual broker's one-shot recovery state and descriptor cleanup."""
+"""Exercise the actual broker's recovery budget and descriptor cleanup."""
 import array
 import contextlib
 import io
@@ -29,7 +29,8 @@ class VideoRecoveryTests(unittest.TestCase):
             class Channel:
                 def recvmsg(self,*unused):
                     if not queue:return b'',[],0,None
-                    target,budget,identity=queue.pop(0)
+                    target,budget,identity,*advance=queue.pop(0)
+                    if advance:clock[0]+=advance[0]
                     if budget:clock[0]+=recovery_delay
                     fd=os.dup(files[identity]);received.append(fd)
                     return play_v2.REQUEST.pack(play_v2.MAGIC,len(received),target,budget),[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array('i',[fd]).tobytes())],0,None
@@ -93,11 +94,21 @@ class VideoRecoveryTests(unittest.TestCase):
                 self.assertEqual(r['stats']['recoveryAttempts'],0)
                 self.assertEqual(sum(x[0]=='frame'for x in r['calls']),len(requests)-1)
 
-    def test_a_second_recovery_is_refused_even_after_another_normal_stream(self):
-        r=self.exercise([(7,0,0),(7,play_v2.RECOVERY|1000,0),(8,0,0),(8,play_v2.RECOVERY|1000,0)])
+    def test_third_rapid_recovery_is_refused(self):
+        recovery=play_v2.RECOVERY|1000
+        r=self.exercise([(7,0,0),(7,recovery,0),(8,0,0),(8,recovery,0),(9,0,0),(9,recovery,0)])
         self.assertIsInstance(r['error'],ValueError)
-        self.assertEqual(r['stats']['recoveryAttempts'],1)
-        self.assertEqual(r['stats']['decoderStarts'],3)
+        self.assertIn('rate limit',str(r['error']))
+        self.assertEqual(r['stats']['recoveryAttempts'],2)
+        self.assertEqual(r['stats']['decoderStarts'],5)
+
+    def test_each_attempt_expires_independently_and_total_can_exceed_two(self):
+        recovery=play_v2.RECOVERY|1000
+        r=self.exercise([(7,0,0),(7,recovery,0),(8,0,0,4),(8,recovery,0),
+                         (9,0,0,1),(9,recovery,0),(10,0,0,1),(10,recovery,0)])
+        self.assertIn('rate limit',str(r['error']))
+        self.assertEqual(r['stats']['recoveryAttempts'],3)
+        self.assertEqual([reply[7] for reply in r['replies']], [1,0,1,0,1,0,1])
 
     def test_recovery_cleanup_consumes_remaining_budget_before_a_new_decoder_can_start(self):
         r=self.exercise([(7,0,0),(7,play_v2.RECOVERY|1,0)],close_delay=.002)
