@@ -14,7 +14,11 @@ The surrounds are generated bitmap artwork distributed with this prototype under
 
 ## Import a clip
 
-Import ordinary MP4 files once, then play the normalized result. Dropping an MP4 into the folder does not import it automatically. H.264 SSVv2 is the default:
+Open **Your videos** in Videos settings and copy MP4, MOV, M4V, AVI, MKV or WebM files into `~/Videos/Screensaver`. Choose **Convert videos** to turn them into H.264 `.ssv` files. The panel shows conversion progress and lets you cancel. ScreenSafe keeps the originals and any completed clips. The next preview or playback uses the updated library. Conversion depends on the source codec and timing being supported by Omarchy's FFmpeg. Use SDR source video with a known duration.
+
+Turn on **Automatically convert videos** in the same panel to convert new clips while the session is unlocked and on external power. It is off by default. ScreenSafe checks about once a minute, waits for the file's timestamps to settle, and does one batch at a time. Automatic conversion stops on lock, fullscreen playback, unplugging, or when you turn it off. ScreenSafe remembers up to 32 failed file identities for the current shell session and skips them until they change. **Convert videos** allows a manual retry and also works on battery.
+
+The panel batches draw from the 32 playback slots and have a 30-minute work budget. Automatic conversion caps the combined `.ssv` library at 2 GiB. Both paths budget room for two staging copies and leave at least 128 MiB free at the start of each clip. A finished output is published atomically alongside its source and never replaces an existing file. The command-line importer also lets you choose the output path:
 
 ```sh
 python3 tools/videos/import.py INPUT.mp4 "$HOME/Videos/Screensaver/clip.ssv"
@@ -24,7 +28,7 @@ Import uses Omarchy's Python 3, FFmpeg/ffprobe, and ScreenSafe's included sandbo
 
 The importer runs media tools with a private network/PID/mount namespace, no capabilities, no home or graphics devices, one selected read-only input descriptor and public system runtime files. It has fixed commands, no author-supplied player/filter arguments, bounded output, CPU/address-space/file/descriptor limits and deadlines. Scratch tmpfs is limited to 64 MiB. A pre-exec seccomp filter permits codec threads but denies new processes, namespace changes, ptrace, cross-process memory access, execveat and io_uring. The initial execve remains allowed to enter FFmpeg/ffprobe; replacing that same confined process grants no additional mounts, descendants or resource budget. Failure to establish isolation is an error; there is no unconfined fallback.
 
-Current SSVv2 limits: source MP4 up to 2 GiB; even dimensions up to 1280×720 at 24 FPS without enlarging a smaller source; up to 65,535 frames (45m30.625s), 512 MiB per file and 2 MiB per access unit. Frame references remain 16-bit. Bounded import jobs have a 30-minute overall conversion budget, which may be exhausted before the format ceiling. JPEG v1 retains its five-minute/7,200-frame limit. At most 32 videos are opened from `~/Videos/Screensaver`, without following file symlinks. User media is not included in the repository.
+SSVv2 accepts source files up to 2 GiB and normalizes them to even dimensions at up to 1280 × 720 and 24 FPS without enlarging a smaller source. Output limits are 65,535 frames (45m30.625s), 512 MiB per file and 2 MiB per access unit. Frame references remain 16-bit. Bounded import jobs have a 30-minute overall conversion budget, which may be exhausted before the format ceiling. JPEG v1 retains its five-minute/7,200-frame limit. At most 32 videos are opened from `~/Videos/Screensaver`, without following file symlinks. User media stays local.
 
 ## Choose video decoding
 
@@ -46,7 +50,7 @@ When Wayland viewports are available, a pack showing video uses an internal canv
 
 The prototype also adds a seccomp policy denying non-Unix socket creation, including UDP, and io_uring creation; after connecting to Wayland it denies all new sockets and connections. It applies across existing threads. Watchdogs in media-reading commands give up all new filesystem access before startup is acknowledged; later image workers inherit their caller's restrictions. The existing Wayland socket and approved media descriptors remain usable.
 
-The current import flow is the explicit command above; dropping an MP4 in the folder does not execute or convert it automatically. Native ARM CI checks the importer/reader/runtime policies; GPU hardware qualification remains conditional on local profile verification. Release publication requires fresh exact-commit CI/attestation and maintainer review. This adds ordinary runtime regression CI, not the deferred author-facing compiler-suggestion workflow.
+Native ARM CI checks the importer, reader and runtime policies. GPU hardware qualification depends on the local profile. Marketplace publication requires fresh exact-commit CI and attestation evidence and maintainer review.
 
 Video image elements may use a numeric `frame_offset` (rounded and bounded to ±4 frames), boolean `wrap` for neighboring frames, and a constant `curve` from 0 to 0.08. Curvature requires a `w`/`h` box. Other image sources reject these fields. Defaults preserve existing packs.
 

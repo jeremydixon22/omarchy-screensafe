@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import one local MP4 into a bounded ScreenSafe frame archive. Prototype, local only."""
+"""Import a local video into a bounded ScreenSafe frame archive."""
 import argparse
 import json
 import math
@@ -21,6 +21,55 @@ HEADER = struct.Struct("<8s6I")
 ENTRY = struct.Struct("<QI")
 FPS, MAX_FRAMES, MAX_FRAME, MAX_ARCHIVE = 24, 7200, 2 << 20, 512 << 20
 MAX_INPUT = 2 << 30
+SOURCE_DEMUXERS = {
+    ".mp4": "mov", ".mov": "mov", ".m4v": "mov",
+    ".avi": "avi", ".mkv": "matroska", ".webm": "matroska",
+}
+
+
+def source_options(source):
+    demuxer = SOURCE_DEMUXERS.get(Path(source).suffix.lower())
+    if demuxer is None:
+        raise ValueError("supported input extensions are MP4, MOV, M4V, AVI, MKV and WebM")
+    options = ["-f", demuxer, "-protocol_whitelist", "file"]
+    if demuxer == "mov":
+        options += ["-enable_drefs", "0", "-use_absolute_path", "0"]
+    return options
+
+
+def video_duration(info, stream):
+    duration = stream.get("duration")
+    if duration not in (None, "N/A"):
+        return float(duration)
+    # Matroska muxers often store the selected track's duration as a tag.
+    # Prefer it to the container duration, which can include a longer audio track.
+    tagged = next((value for key, value in stream.get("tags", {}).items()
+                   if key.casefold() == "duration"), "")
+    parts = tagged.split(":")
+    if len(parts) == 3:
+        try:
+            hours, minutes, seconds = map(float, parts)
+            if hours >= 0 and 0 <= minutes < 60 and 0 <= seconds < 60:
+                return (hours * 60 + minutes) * 60 + seconds
+        except ValueError:
+            pass
+    return float(info.get("format", {}).get("duration", "nan"))
+
+
+def probe_video(fd, options, seconds, *, check=None):
+    command = ["/usr/bin/ffprobe", "-v", "error", *options, "-select_streams", "V:0",
+               "-show_entries", "format=duration:stream=width,height,duration,color_transfer:"
+               "stream_tags=DURATION:stream_side_data=rotation", "-of", "json", "/input.mp4"]
+    raw = bytearray()
+    for block in output_chunks(fd, command, seconds, check=check):
+        raw.extend(block)
+        if len(raw) > 65536:
+            raise ValueError("media metadata exceeds its limit")
+    info = json.loads(raw)
+    streams = info.get("streams", [])
+    if len(streams) != 1:
+        raise ValueError("source must have a video stream")
+    return streams[0], video_duration(info, streams[0])
 
 
 def sandbox(fd, command, policy):
@@ -34,7 +83,7 @@ def sandbox(fd, command, policy):
                    "--ro-bind-fd", str(fd), "/input.mp4", "--chdir", "/tmp", "--seccomp", str(policy)] + command
 
 
-def output_chunks(fd, command, seconds):
+def output_chunks(fd, command, seconds, *, check=None):
     """Bound stderr and wall time while streaming stdout; never accumulate an entire clip."""
     with media_process_filter() as policy:
         # Set limits in a trusted native launcher, avoiding preexec_fn in a
@@ -49,6 +98,8 @@ def output_chunks(fd, command, seconds):
     errors = bytearray()
     try:
         while selector.get_map():
+            if check is not None:
+                check()
             if time.monotonic() > deadline:
                 raise ValueError("media conversion timed out")
             for key, _ in selector.select(min(0.25, max(0, deadline - time.monotonic()))):
@@ -107,21 +158,14 @@ def import_video(source, destination):
         raise ValueError("import needs Omarchy's ffmpeg and ffprobe")
     if os.path.lexists(destination):
         raise FileExistsError("destination already exists")
+    options = source_options(source)
     source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     temporary = None
     try:
         meta = os.fstat(source_fd)
         if not stat.S_ISREG(meta.st_mode) or not 0 < meta.st_size <= MAX_INPUT:
-            raise ValueError("input must be a regular MP4 of at most 2 GiB")
-        probe = bytearray()
-        for chunk in output_chunks(source_fd, ["/usr/bin/ffprobe", "-v", "error", "-f", "mov", "-protocol_whitelist", "file",
-                "-select_streams", "v:0", "-show_entries", "format=duration:stream=width,height", "-of", "json", "/input.mp4"], 15):
-            probe.extend(chunk)
-            if len(probe) > 65536:
-                raise ValueError("media metadata exceeds its limit")
-        info = json.loads(probe)
-        stream = info["streams"][0]
-        duration = float(info["format"]["duration"])
+            raise ValueError("input must be a regular video of at most 2 GiB")
+        stream, duration = probe_video(source_fd, options, 15)
         if not math.isfinite(duration) or not 0 < duration <= 300 or not 0 < stream["width"] * stream["height"] <= 64_000_000:
             raise ValueError("prototype supports clips up to 5 minutes and 64 megapixels")
         destination = Path(destination)
@@ -130,8 +174,8 @@ def import_video(source, destination):
             temporary = Path(output.name)
             output.seek(HEADER.size + MAX_FRAMES * ENTRY.size)
             entries, pending, dimensions = [], bytearray(), None
-            command = ["/usr/bin/ffmpeg", "-v", "error", "-nostdin", "-threads", "2", "-filter_threads", "1", "-f", "mov",
-                "-protocol_whitelist", "file", "-i", "/input.mp4", "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1",
+            command = ["/usr/bin/ffmpeg", "-v", "error", "-nostdin", "-threads", "2", "-filter_threads", "1",
+                *options, "-i", "/input.mp4", "-map", "0:V:0", "-an", "-sn", "-dn", "-map_metadata", "-1",
                 "-vf", "scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=24",
                 "-frames:v", str(MAX_FRAMES+1), "-threads", "2", "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1"]
             for chunk in output_chunks(source_fd, command, 300):

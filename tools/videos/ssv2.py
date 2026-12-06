@@ -161,14 +161,14 @@ def obu_frames(chunks):
     yield bytes(frame)
 
 
-def check_profile(fd, offset, count, width, height, codec, seconds=90):
+def check_profile(fd, offset, count, width, height, codec, seconds=90, *, check=None):
     """Confined full decode of one bounded job validates actual frame metadata."""
     form = 'h264' if codec == H264 else 'obu'
     command = ['/usr/bin/ffprobe','-v','error','-skip_initial_bytes',str(offset),'-f',form,
         '-select_streams','v:0','-show_frames','-show_entries','frame=key_frame,width,height,pix_fmt,pict_type',
         '-of','compact=p=0:nk=0','/input.mp4']
     pending, seen, total = bytearray(), 0, 0
-    for chunk in media.output_chunks(fd,command,seconds):
+    for chunk in media.output_chunks(fd,command,seconds,check=check):
         pending.extend(chunk);total+=len(chunk)
         if total > 1 << 20:
             raise ValueError('compressed profile metadata exceeds its limit')
@@ -188,45 +188,57 @@ def check_profile(fd, offset, count, width, height, codec, seconds=90):
         raise ValueError('compressed profile frame count differs')
 
 
-def import_video(source, destination, codec=H264):
+def source_stamp(meta):
+    return meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns
+
+
+def import_video(source, destination, codec=H264, *, check=None, progress=None,
+                 expected=None, max_archive=MAX_ARCHIVE):
     """Explicit normalization; codec tools remain in the existing CPU-only cage."""
-    import json
     began=time.monotonic()
     def remaining():
+        if check is not None:
+            check()
         left=IMPORT_DEADLINE-(time.monotonic()-began)
         if left<=0:raise ValueError('compressed import total time budget exceeded')
         return left
     if codec not in (H264, AV1):
         raise ValueError('unsupported codec')
+    if not HEADER.size < max_archive <= MAX_ARCHIVE:
+        raise ValueError('invalid compressed import storage budget')
     if os.path.lexists(destination):
         raise FileExistsError('destination already exists')
+    options = media.source_options(source)
     source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     payload_name = output_name = None
     try:
         before = os.fstat(source_fd)
         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= media.MAX_INPUT:
-            raise ValueError('input must be a regular MP4 of at most 2 GiB')
-        raw = bytearray()
-        for data in media.output_chunks(source_fd, ['/usr/bin/ffprobe','-v','error','-f','mov','-protocol_whitelist','file',
-                '-select_streams','v:0','-show_entries','format=duration:stream=width,height,duration,color_transfer','-of','json','/input.mp4'],min(15,remaining())):
-            raw.extend(data)
-            if len(raw) > 65536:
-                raise ValueError('oversized metadata')
-        info = json.loads(raw);stream = info['streams'][0];duration = float(stream.get('duration',info['format']['duration']))
+            raise ValueError('input must be a regular video of at most 2 GiB')
+        if expected is not None and source_stamp(before) != expected:
+            raise ValueError('source changed before conversion')
+        stream, duration = media.probe_video(source_fd, options, min(15, remaining()), check=check)
         if (not math.isfinite(duration) or not 0 < duration <= MAX_SECONDS
                 or not all(isinstance(stream.get(k),int) and stream[k]>=2 for k in ['width','height'])
                 or stream['width']*stream['height']>64_000_000):
             raise ValueError('source exceeds the bounded 16-bit video profile')
         if stream.get('color_transfer') in ['smpte2084','arib-std-b67']:
             raise ValueError('the experimental video profile requires SDR input')
-        scale = min(1, 1280/stream['width'], 720/stream['height'])
-        width, height = max(2,int(stream['width']*scale)//2*2), max(2,int(stream['height']*scale)//2*2)
+        width, height = stream['width'], stream['height']
+        rotation = next((data['rotation'] for data in stream.get('side_data_list', [])
+                         if 'rotation' in data), 0)
+        if rotation % 180 == 90:
+            width, height = height, width
+        scale = min(1, 1280/width, 720/height)
+        width, height = max(2,int(width*scale)//2*2), max(2,int(height*scale)//2*2)
         destination = Path(destination);destination.parent.mkdir(parents=True,exist_ok=True)
         with tempfile.NamedTemporaryFile(prefix='.screensafe-ssv2-',dir=destination.parent,delete=False) as payload:
             payload_name = Path(payload.name)
             entries=[]
             job_seconds = ENCODE_SECONDS if codec == H264 else AV1_ENCODE_SECONDS
             total_frames=max(1,round(duration*FPS))
+            if progress is not None:
+                progress(0, total_frames)
             for part in range(math.ceil(total_frames/(job_seconds*FPS))):
                 remaining()
                 start=part*job_seconds;seek=max(0,start-1);preroll=(start-seek)*FPS
@@ -234,8 +246,8 @@ def import_video(source, destination, codec=H264):
                 # Preserve a common24fps phase across fractional/VFR inputs.
                 # Keep the keyframe preroll, then trim on the normalized frame
                 # grid; an accurate input seek can otherwise lose a boundary.
-                command = ['/usr/bin/ffmpeg','-v','error','-nostdin','-threads','2','-filter_threads','1','-ss',str(seek),'-noaccurate_seek','-f','mov',
-                    '-protocol_whitelist','file','-i','/input.mp4','-map','0:v:0','-an','-sn','-dn','-map_metadata','-1',
+                command = ['/usr/bin/ffmpeg','-v','error','-nostdin','-threads','2','-filter_threads','1','-ss',str(seek),'-noaccurate_seek',
+                    *options,'-i','/input.mp4','-map','0:V:0','-an','-sn','-dn','-map_metadata','-1',
                     '-vf',f'scale={width}:{height},setsar=1,fps={FPS}:start_time=0,trim=start_frame={preroll}:end_frame={preroll+count},setpts=PTS-STARTPTS',
                     '-frames:v',str(count),'-threads','2',
                     '-pix_fmt','yuv420p','-g',str(GOP),'-keyint_min',str(GOP)]
@@ -248,15 +260,17 @@ def import_video(source, destination, codec=H264):
                         '-lag-in-frames','0','-auto-alt-ref','0','-row-mt','1','-f','obu','pipe:1']
                     splitter = obu_frames
                 offset=payload.tell();initial=len(entries)
-                for frame in splitter(media.output_chunks(source_fd,command,min(90,remaining()))):
+                for frame in splitter(media.output_chunks(source_fd,command,min(90,remaining()),check=check)):
                     remaining()
-                    if len(entries) >= MAX_FRAMES or payload.tell()+len(frame)+HEADER.size+(len(entries)+1)*ENTRY.size > MAX_ARCHIVE:
+                    if len(entries) >= MAX_FRAMES or payload.tell()+len(frame)+HEADER.size+(len(entries)+1)*ENTRY.size > max_archive:
                         raise ValueError('compressed video exceeds frame/storage limit')
                     entries.append((payload.tell(),len(frame)));payload.write(frame)
                 produced=len(entries)-initial
                 if produced!=count:
                     raise ValueError('compressed segment duration differs')
-                payload.flush();check_profile(payload.fileno(),offset,produced,width,height,codec,min(90,remaining()))
+                payload.flush();check_profile(payload.fileno(),offset,produced,width,height,codec,min(90,remaining()),check=check)
+                if progress is not None:
+                    progress(len(entries), total_frames)
             if not entries:
                 raise ValueError('empty compressed stream')
             payload.flush()
@@ -272,7 +286,7 @@ def import_video(source, destination, codec=H264):
             output.flush();os.fsync(output.fileno());read_index(output.fileno())
         after = os.fstat(source_fd)
         remaining()
-        if (before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns):
+        if source_stamp(before) != source_stamp(after):
             raise ValueError('source changed during conversion')
         os.link(output_name,destination)
         return dict(path=str(destination),width=width,height=height,fps=FPS,frames=len(entries),bytes=destination.stat().st_size,codec=codec)

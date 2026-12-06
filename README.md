@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/jeremydixon22/omarchy-screensafe/actions/workflows/ci.yml"><img src="https://github.com/jeremydixon22/omarchy-screensafe/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/version-0.6.1--dev.4-9ece6a" alt="Version 0.6.1-dev.4">
+  <img src="https://img.shields.io/badge/version-0.6.1-9ece6a" alt="Version 0.6.1">
   <img src="https://img.shields.io/badge/Omarchy-4-9ece6a" alt="Omarchy 4">
   <img src="https://img.shields.io/badge/license-MIT-9ece6a" alt="MIT license">
 </p>
@@ -28,7 +28,7 @@ A screensaver in ScreenSafe is a **pack**: a folder with a `screensafe.toml` and
 
 **New in 0.6.0:** more efficient expression and sprite rendering, optional prepared playback, local videos with Film/CRT/Flatscreen styles, Seasons and Clockwork, theme swatches and custom colors, and an optional information overlay. [Performance measurements](docs/PERFORMANCE.md) separate drawing gains, cache savings and the cost of stronger flash analysis.
 
-**0.6.1-dev.4 test build:** allows up to two hardware-decoder recoveries in a rolling five-second window and records their timestamps and outcomes in the private, rotating playback log.
+**New in 0.6.1** · Videos supports manual and opt-in automatic conversion of MP4, MOV, M4V, AVI, MKV and WebM. Hardware H.264 playback moves frame downloads onto FFmpeg's decoder thread to address an intermittent crash. ScreenSafe checks the lock state again before showing a fullscreen fallback and keeps private, rotating playback diagnostics.
 
 All application helpers are included for x86-64 and ARM64; installation builds and downloads nothing else. [The Videos guide](docs/VIDEO-PROTOTYPE.md) covers local imports and playback. [The marketplace listing](https://omarchyplugins.com/plugin.html?id=io.github.jeremydixon22.screensafe) shows the currently reviewed snapshot: verification applies to that exact commit, not automatically to newer upstream code.
 
@@ -76,6 +76,7 @@ Click the shield in the bar.
 | **After … idle** | How long you're idle before it shows. It follows Omarchy's screensaver time until you choose your own with **−** and **+** (or the arrow keys), from 1 minute to an hour; step back below 1 minute to follow Omarchy's again. Point at it to see whose time it is and when Omarchy locks. |
 | **Pack** | Which screensaver to show. **Automatic** shows the current theme's pack if it has one, and the Omarchy pack otherwise. Every entry shows its thumbnail and description in a stable card. Press `f` or click ☆ to make it a favorite. The star updates immediately; favorites move to the top the next time the panel opens. |
 | **Hardware H.264 videos** | An independent, default-off control under Settings → Performance. Software decoding is the default. The hardware path must produce checked, renderer-owned pixels before final composition and flash checks; unsupported hardware is refused. |
+| **Convert videos** | In Videos settings, convert local clips from **Your videos** into ScreenSafe archives. Automatic conversion is off by default and runs only on external power when enabled. |
 | **Color** | Theme-based packs offer theme swatches and a custom HSV picker, pinned below the scrolling options. Original theme colors remain the default. Tinting preserves light/dark detail; Photos and Videos show this control when **Tone → Theme** is selected. |
 | **⚙ Settings** | For a pack that has them: click ⚙, or press → or `s` on its row. The page shows the pack running live as you change them; turn **Live preview** off for a still thumbnail and the usual Preview. |
 | **Preview** | Show the chosen pack now. Any key, click, touch or mouse movement closes it. |

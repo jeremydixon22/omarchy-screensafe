@@ -124,17 +124,25 @@ class Decoder:
         offset = info['entries'][start][0]
         if hardware is not None and info['codec']!=ssv2.H264:
             raise ValueError('the VAAPI profile accepts H.264 only')
-        acceleration=(['-hwaccel','none'] if hardware is None else
-            ['-hwaccel','vaapi','-hwaccel_device',str(hardware.path),'-hwaccel_output_format','vaapi',
-             '-hwaccel_flags','0','-extra_hw_frames','0'])
+        acceleration = ['-hwaccel','none']
+        require_nv12 = ''
+        if hardware is not None:
+            # FFmpeg downloads NV12 on the decoder thread before the filter can
+            # see the frame. This keeps VAAPI downloads out of context teardown.
+            acceleration = ['-noauto_conversion_filters','-hwaccel','vaapi',
+                '-hwaccel_device',str(hardware.path),'-hwaccel_output_format','nv12',
+                '-hwaccel_flags','0','-extra_hw_frames','0']
+            # Native H.264 software decoding produces planar YUV. Reject it
+            # before the explicit scale filter can convert it to RGBA.
+            require_nv12 = 'format=nv12,'
         command = ['/usr/bin/ffmpeg','-v','error','-xerror','-err_detect','explode','-nostdin',
             '-max_alloc',str(64<<20),'-threads','2','-filter_threads','1']+acceleration+[
             '-max_pixels',str(1280*720),
             '-skip_initial_bytes',str(offset),'-probesize','32','-analyzeduration','1','-fpsprobesize','0',
             '-f',form,'-c:v',codec,'-r',str(info['fps']),'-protocol_whitelist','file','-i','/input.mp4',
             '-map','0:v:0','-an','-sn','-dn','-threads','2','-vf',
-            (f'select=gte(n\\,{first-start}),' if first is not None else '')+
-            ('hwdownload,format=nv12,' if hardware is not None else '')+f"scale={info['width']}:{info['height']},format=rgba",
+            require_nv12+(f'select=gte(n\\,{first-start}),' if first is not None else '')+
+            f"scale={info['width']}:{info['height']},format=rgba",
             '-frames:v',str(info['frames']-start),'-fps_mode','passthrough','-f','rawvideo','-flush_packets','1','pipe:1']
         self.output=None
         if direct:

@@ -582,6 +582,131 @@ Item {
     runShort(videosFolderProc, ["videos-folder"])
   }
 
+  // Personal conversion is an application preference, never a pack setting.
+  readonly property bool videoAutoConvert: root.entry.videoAutoConvert === true
+  readonly property bool videoImportAllowed: root.loaded && root.supported && root.home !== ""
+    && !root.running && !root.preparing && !statusProc.running && !lockProc.running
+  readonly property bool videoConverting: videoImportProc.running
+  property int videoPending: 0
+  property bool videoLibraryFull: false
+  property string videoImportResult: ""
+  property string videoImportProgress: ""
+  property int videoImportPercent: 0
+  property real videoAutoAfter: 0
+  property var videoImportFailures: []
+  property int videoRevision: 0
+
+  function setVideoAutoConvert(enabled) {
+    root.saveSettings({videoAutoConvert: enabled === true})
+  }
+  onVideoAutoConvertChanged: {
+    if (videoAutoConvert) {
+      root.videoAutoAfter = 0
+      root.scanVideos(true)
+    } else if (videoImportProc.automatic) videoImportProc.running = false
+  }
+  onVideoImportAllowedChanged: if (!videoImportAllowed) videoImportProc.running = false
+
+  function videoImportCommand(action) {
+    return ["/usr/bin/python3", root.pluginDir + "/tools/videos/library.py", action].concat(root.videoImportFailures)
+  }
+  function videoImportEnvironment() {
+    return {HOME: root.home, PYTHONDONTWRITEBYTECODE: "1", SCREENSAFE_PARENT_PID: String(Quickshell.processId)}
+  }
+  function scanVideos(automatic) {
+    if (!root.loaded || !root.supported || root.home === "" || videoScanProc.running || videoConverting) return
+    videoScanProc.automatic = automatic === true
+    videoScanProc.command = root.videoImportCommand("scan")
+    videoScanProc.environment = root.videoImportEnvironment()
+    root.begin(videoScanProc)
+  }
+  function videoImportMessage(text) {
+    try { return JSON.parse(root.lastLine(text)) } catch (e) { return null }
+  }
+  function videoScanResult(code) {
+    var data = code === 0 && !videoScanOut.over ? root.videoImportMessage(videoScanOut.text) : null
+    if (!data || data.event !== "scan") {
+      root.videoPending = 0
+      root.videoLibraryFull = false
+      root.videoImportResult = "Couldn't read the Videos folder."
+      return
+    }
+    var pending = Math.max(0, Math.min(4096, Math.floor(Number(data.pending) || 0)))
+    if (pending > root.videoPending) root.videoImportResult = ""
+    root.videoPending = pending
+    root.videoLibraryFull = data.full === true
+    if (videoScanProc.automatic && data.automatic === true) root.checkVideoImportLock("automatic")
+  }
+  function checkVideoImportLock(action) {
+    if (videoImportLock.running) return
+    if (action !== "watch" && (!root.videoImportAllowed || root.videoConverting)) return
+    if (action === "automatic" && (!root.videoAutoConvert || Date.now() < root.videoAutoAfter)) return
+    videoImportLock.action = action
+    videoImportLock.command = [root.omarchyPath + "/bin/omarchy-shell", "lock", "isLocked"]
+    videoImportLock.environment = root.environment(true)
+    root.begin(videoImportLock)
+  }
+  function convertVideos() {
+    if (root.videoConverting) {
+      root.videoAutoAfter = Date.now() + 300000
+      videoImportProc.running = false
+    } else if (!root.videoLibraryFull && root.videoPending > 0) root.checkVideoImportLock("manual")
+  }
+  function videoImportLockResult(code) {
+    var action = videoImportLock.action
+    var unlocked = code === 0 && !videoImportLockOut.over && root.lastLine(videoImportLockOut.text) === "false"
+    if (action === "watch") {
+      if (!unlocked) videoImportProc.running = false
+      return
+    }
+    var automatic = action === "automatic"
+    if (!unlocked) {
+      if (action === "manual") root.videoImportResult = "Couldn't confirm the session is unlocked."
+      return
+    }
+    if (!root.videoImportAllowed || root.videoConverting || (automatic && !root.videoAutoConvert)) return
+    videoImportProc.automatic = automatic
+    root.videoImportResult = ""
+    root.videoImportProgress = "Checking videos…"
+    root.videoImportPercent = 0
+    videoImportProc.command = root.videoImportCommand(action)
+    videoImportProc.environment = root.videoImportEnvironment()
+    root.begin(videoImportProc)
+  }
+  function readVideoImportProgress(text) {
+    var data = root.videoImportMessage(text)
+    if (!data || data.event !== "progress" || !Number.isInteger(data.index) || !Number.isInteger(data.total)
+        || !Number.isInteger(data.percent) || data.index < 1 || data.total < data.index || data.total > 32
+        || data.percent < 0 || data.percent > 100) return
+    root.videoImportProgress = "Video " + data.index + " of " + data.total + " · " + data.percent + "%"
+    root.videoImportPercent = Math.floor((data.index - 1 + data.percent / 100) * 100 / data.total)
+  }
+  function videoImportFinished(code) {
+    var data = code === 0 && !videoImportOut.over ? root.videoImportMessage(videoImportOut.text) : null
+    root.videoImportProgress = ""
+    if (data && data.event === "finished") {
+      var failures = Array.isArray(data.failures) ? data.failures.filter(function(key) { return /^[0-9a-f]{32}$/.test(key) }).slice(0, 32) : []
+      root.videoImportFailures = root.videoImportFailures.filter(function(key) { return failures.indexOf(key) < 0 }).concat(failures).slice(-32)
+      var converted = Math.max(0, Math.min(32, Math.floor(Number(data.converted) || 0)))
+      if (data.state === "cancelled") root.videoImportResult = "Conversion cancelled."
+      else if (data.state === "power") root.videoImportResult = "Automatic conversion waits for external power."
+      else if (data.state === "space") root.videoImportResult = "Conversion storage limit reached."
+      else if (data.state === "deadline") root.videoImportResult = "Conversion reached its time limit."
+      else if (data.state === "busy") root.videoImportResult = "Another conversion is running."
+      else root.videoImportResult = ""
+      if (converted > 0 || failures.length > 0) {
+        root.videoImportResult = converted + " converted" + (failures.length ? " · " + failures.length + " failed" : "")
+          + (root.videoImportResult ? ". " + root.videoImportResult : "")
+      }
+    } else root.videoImportResult = code === 15 ? "Conversion cancelled." : "Couldn't convert videos."
+    videoImportProc.automatic = false
+    // A batch can publish completed files before a later clip is cancelled.
+    root.videoRevision++
+    if (root.videosOf(root.livePath) >= 0 || root.videosOf(root.liveFailed) >= 0) root.stopLive()
+    root.refreshChanged()
+    Qt.callLater(function() { root.scanVideos(false) })
+  }
+
   function setPack(path) {
     root.problem = ""
     saveSettings({ pack: String(path || "auto") })
@@ -743,17 +868,20 @@ Item {
 
   // The thumbnail for `path` at `size` ("352x220"): its pixels, "none" if it can't be drawn, or "" if it hasn't
   // been yet. A thumbnail being checked stays until it's replaced. Only looks; requestThumbnail() asks.
+  function thumbnailKey(path, size) {
+    return path + "|" + size + "|" + root.settingsArg(path) + (root.videosOf(path) >= 0 ? "|" + root.videoRevision : "")
+  }
   function thumbnailOf(path, size) {
     path = root.thumbnailPath(path)
     if (root.fingerprintOf(path) === "") return "none"
-    var entry = root.thumbnails[path + "|" + size + "|" + root.settingsArg(path)]
+    var entry = root.thumbnails[root.thumbnailKey(path, size)]
     return entry === undefined ? "" : entry.url
   }
 
   // Draws the thumbnail, or checks the one there is and draws it again if the pack has changed.
   function requestThumbnail(path, size) {
     path = root.thumbnailPath(path)
-    var key = path + "|" + size + "|" + root.settingsArg(path)
+    var key = root.thumbnailKey(path, size)
     if (!root.supported || root.fingerprintOf(path) === "") return
     if (!/^[0-9]{2,3}x[0-9]{2,3}$/.test(String(size))) return
     // A drag can try many custom colors. Keep only the latest queued rendering per pack/size.
@@ -816,13 +944,14 @@ Item {
   property string launching: ""
   // Set when the screensaver is closed because the session locked, rather than dismissed.
   property bool stoppedForLock: false
+  property bool fallbackPending: false
   // A preview has ended: `dismissed` when someone closed it themselves, not when the session locked or it failed.
   signal previewEnded(bool dismissed)
 
   // Open the screensaver: from idle (checking stay-awake, the switch and the lock first) or as a preview.
   function start(idle) {
     if (!root.supported) return "unsupported"
-    if (rendererProc.running || statusProc.running || lockProc.running) return "already starting"
+    if (rendererProc.running || statusProc.running || lockProc.running || root.fallbackPending) return "already starting"
     root.fromIdle = !!idle
     root.usingFallback = false
     runShort(statusProc, ["takeover", "status"])
@@ -849,14 +978,18 @@ Item {
         return
       }
     }
+    root.checkPlaybackLock("start")
+  }
+
+  function checkPlaybackLock(purpose) {
     lockProc.command = [root.omarchyPath + "/bin/omarchy-shell", "lock", "isLocked"]
     lockProc.environment = root.environment(true)
-    lockProc.purpose = "start"
+    lockProc.purpose = purpose
     root.begin(lockProc)
   }
 
   function lockResult(out, purpose, code) {
-    var unlocked = code === 0 && lastLine(out) === "false"
+    var unlocked = code === 0 && String(out || "").trim() === "false"
     if (purpose === "watch") {
       // An unknown lock state must also end the viewer and its automatic
       // preparation. Mark it as a lock stop so Preview cannot reopen the panel.
@@ -864,10 +997,34 @@ Item {
         root.stoppedForLock = true
         rendererProc.running = false
       }
+      if (root.fallbackPending) {
+        // This check began before the renderer failed, so it can only veto fallback.
+        if (unlocked) root.checkPlaybackLock("fallback")
+        else root.fallbackLockResult(false)
+      }
+      return
+    }
+    if (purpose === "fallback") {
+      root.fallbackLockResult(unlocked)
       return
     }
     // Shown only when Omarchy plainly says the session isn't locked; any other answer, or none, keeps it hidden.
-    if (unlocked) launch(!root.fromIdle && root.previewPath !== "" ? root.previewPath : root.resolvedPack())
+    if (purpose === "start" && unlocked) {
+      root.stoppedForLock = false
+      root.launch(!root.fromIdle && root.previewPath !== "" ? root.previewPath : root.resolvedPack())
+    }
+  }
+
+  function fallbackLockResult(unlocked) {
+    if (!root.fallbackPending) return
+    root.fallbackPending = false
+    if (unlocked && !root.stoppedForLock) {
+      root.usingFallback = true
+      root.launch(root.defaultPack)
+    } else {
+      root.stoppedForLock = true
+      if (!root.fromIdle) root.previewEnded(false)
+    }
   }
 
   function observePreparationOutput(text) {
@@ -886,7 +1043,6 @@ Item {
   function launch(packPath) {
     root.automaticPreparing = false
     root.launching = packPath
-    root.stoppedForLock = false
     var args = ["run", "--pack", packPath, "--theme", root.themeDir, "--branding", root.branding, "--logo", root.logo, "--badge", root.badge, "--photos", root.photos, "--videos", root.videos, "--settings", root.settingsArg(packPath), "--role", "org.omarchy.screensaver", "--overlay", root.overlayArgument]
     var video = root.videosOf(packPath) >= 0
     var prepared = root.performanceValues.enabled === 1 && !video && !root.usingFallback
@@ -905,20 +1061,24 @@ Item {
   function rendererExited(code, errors) {
     root.automaticPreparing = false
     root.recordDiagnostic("exit", "fullscreen", root.launching, root.rendererSession, root.rendererStartedAt, code, errors, rendererErr.over, root.rendererRoute, root.rendererOrigin)
+    if (root.stoppedForLock) {
+      if (!root.fromIdle) root.previewEnded(false)
+      return
+    }
     if (code !== 0 && root.videosOf(root.launching) >= 0) root.videoDecoderState = "unavailable"
     var failed = code !== 0 && code !== 143 && code !== 15 && code !== 130
     if (failed && (code === 3 || root.videosOf(root.launching) >= 0) && root.launching !== root.defaultPack) {
       // The pack can't be used: say so, and show the built-in one instead.
       root.problem = root.nameOf(root.launching) + " can't be used: " + root.failureReason(errors)
-      root.usingFallback = true
-      root.launch(root.defaultPack)
+      root.fallbackPending = true
+      if (!lockProc.running) root.checkPlaybackLock("fallback")
       return
     } else if (failed) {
       root.problem = "Couldn't show the screensaver: " + root.failureReason(errors)
     } else if (root.launching === root.resolvedPack()) {
       root.problem = ""
     }
-    if (!root.fromIdle) root.previewEnded(code === 0 && !root.stoppedForLock)
+    if (!root.fromIdle) root.previewEnded(code === 0)
   }
 
   function statusJson() {
@@ -942,7 +1102,7 @@ Item {
 
   // Short calls: one at a time each, each stopped if it runs for more than ten seconds.
   readonly property int deadlineMs: 10000
-  readonly property var shortProcs: [takeoverProc, catalogProc, statusProc, lockProc, thumbProc, photosFolderProc, videosFolderProc, systemProc, cacheStatusProc]
+  readonly property var shortProcs: [takeoverProc, catalogProc, statusProc, lockProc, thumbProc, photosFolderProc, videosFolderProc, systemProc, cacheStatusProc, videoScanProc, videoImportLock]
 
   function runShort(proc, args) {
     if (proc.running) return
@@ -1096,7 +1256,7 @@ Item {
     property real startedAt: 0
     clearEnvironment: true
     stdout: BoundedOutput { id: lockOut; limit: 4096; process: lockProc }
-    onExited: function(code) { root.lockResult(lockOut.over ? "" : lockOut.text, lockProc.purpose, code) }
+    onExited: function(code) { root.lockResult(lockOut.over || Date.now() - lockProc.startedAt > root.deadlineMs ? "" : lockOut.text, lockProc.purpose, code) }
   }
 
   Process {
@@ -1201,6 +1361,55 @@ Item {
     onTriggered: if (Date.now() - cacheWorkProc.startedAt > 1200000) { cacheWorkProc.cancelled = true; cacheWorkProc.running = false }
   }
 
+  Process {
+    id: videoScanProc
+    property real startedAt: 0
+    property bool automatic: false
+    clearEnvironment: true
+    stdout: BoundedOutput { id: videoScanOut; limit: 512; process: videoScanProc }
+    stderr: BoundedOutput { limit: 1024; process: videoScanProc }
+    onExited: function(code) { root.videoScanResult(code) }
+  }
+  Process {
+    id: videoImportLock
+    property real startedAt: 0
+    property string action: ""
+    clearEnvironment: true
+    stdout: BoundedOutput { id: videoImportLockOut; limit: 1024; process: videoImportLock }
+    stderr: BoundedOutput { limit: 1024; process: videoImportLock }
+    onExited: function(code) { root.videoImportLockResult(code) }
+  }
+  Process {
+    id: videoImportProc
+    property real startedAt: 0
+    property bool automatic: false
+    clearEnvironment: true
+    stdout: BoundedOutput {
+      id: videoImportOut
+      limit: 32768
+      process: videoImportProc
+      onTextChanged: root.readVideoImportProgress(text)
+    }
+    stderr: BoundedOutput { limit: 4096; process: videoImportProc }
+    onExited: function(code) { root.videoImportFinished(code) }
+  }
+  Timer {
+    interval: 60000
+    repeat: true
+    triggeredOnStart: true
+    running: root.videoAutoConvert && root.videoImportAllowed
+    onTriggered: root.scanVideos(true)
+  }
+  Timer {
+    interval: 5000
+    repeat: true
+    running: videoImportProc.running
+    onTriggered: {
+      if (Date.now() - videoImportProc.startedAt > 1805000) videoImportProc.running = false
+      else root.checkVideoImportLock("watch")
+    }
+  }
+
   // While the screensaver is up, close it if the session locks some other way than Omarchy's own lock command.
   Timer {
     interval: 5000
@@ -1208,10 +1417,7 @@ Item {
     running: rendererProc.running
     onTriggered: {
       if (lockProc.running) return
-      lockProc.command = [root.omarchyPath + "/bin/omarchy-shell", "lock", "isLocked"]
-      lockProc.environment = root.environment(true)
-      lockProc.purpose = "watch"
-      root.begin(lockProc)
+      root.checkPlaybackLock("watch")
     }
   }
 
@@ -1259,6 +1465,8 @@ Item {
   // Unloading the plugin (disabling or removing it, or the shell exiting) closes the screensaver and gives Omarchy
   // its own back.
   Component.onDestruction: {
+    root.fallbackPending = false
+    videoImportProc.running = false
     cacheWorkProc.running = false
     cacheStatusProc.running = false
     for (var i = 0; i < root.shortProcs.length; i++) root.shortProcs[i].running = false

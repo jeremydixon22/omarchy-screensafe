@@ -44,7 +44,7 @@ class ImportTests(unittest.TestCase):
         with self.assertRaises(ValueError):media.import_video(fake,self.root/'bad.ssv')
         self.assertFalse((self.root/'bad.ssv').exists())
     def test_bad_decoder_output_never_publishes_a_partial_archive(self):
-        def fake_output(fd,command,seconds):
+        def fake_output(fd,command,seconds,**kwargs):
             if command[0].endswith('ffprobe'):
                 yield json.dumps({'streams':[{'width':64,'height':48}],'format':{'duration':'1'}}).encode()
             else:yield b'\xff\xd8not-a-valid-jpeg\xff\xd9'

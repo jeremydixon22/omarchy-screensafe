@@ -42,6 +42,16 @@ class CompressedVideoTests(unittest.TestCase):
                 self.assertEqual(output.read_bytes()[:8],magic)
                 self.assertEqual(json.loads(p.stdout)['frames'],72)
 
+    def test_rotated_mov_preserves_portrait_dimensions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'portrait.mov'
+            subprocess.run(['/usr/bin/ffmpeg', '-v', 'error', '-display_rotation:v:0', '90',
+                            '-i', str(self.source), '-c', 'copy', str(source)],
+                           check=True, timeout=10)
+            result = ssv2.import_video(source, root / 'portrait.ssv')
+            self.assertEqual((result['width'], result['height'], result['frames']), (90, 160, 72))
+
     def test_text_controls_are_separate_from_the_decoder_channel(self):
         with tempfile.TemporaryDirectory() as directory:
             renderer=Path(directory)/'renderer'
@@ -135,8 +145,7 @@ print(json.dumps({'controls':controls.decode(),'pixels':len(data)}))
             with self.assertRaises(ValueError):ssv2.read_index(output.fileno())
 
     def test_required_hardware_never_silently_falls_back_to_software(self):
-        # Deliberately unavailable device, but a valid clip. hwdownload can
-        # succeed only with hardware frames, never an implicit CPU fallback.
+        # A valid clip must be refused when hardware initialization fails.
         class Unavailable:
             path=Path('/dev/null');pass_fds=()
             def mounts(self):return []
@@ -150,6 +159,41 @@ print(json.dumps({'controls':controls.decode(),'pixels':len(data)}))
             with self.assertRaisesRegex(ValueError,'H.264 only'):frames.frame(fd,0)
             self.assertIsNone(frames.decoder)
         finally:frames.close();os.close(fd)
+
+    def test_required_hardware_rejects_native_software_frames(self):
+        class SoftwareFallback:
+            path = Path('/dev/null')
+            pass_fds = ()
+
+            def mounts(self):
+                return []
+
+            def command(self, command):
+                # Simulate FFmpeg choosing its software decoder after a device
+                # opened. Run the production filter graph inside the real cage.
+                command = list(command)
+                command[command.index('-hwaccel') + 1] = 'none'
+                for option in ('-hwaccel_device', '-hwaccel_output_format',
+                               '-hwaccel_flags', '-extra_hw_frames'):
+                    index = command.index(option)
+                    del command[index:index + 2]
+                return command
+
+        fd = os.open(self.clips[ssv2.H264], os.O_RDONLY)
+        try:
+            for delivery in (play_v2.Frames, play_v2.StreamFrames):
+                with self.subTest(delivery=delivery.__name__):
+                    frames = delivery(SoftwareFallback())
+                    try:
+                        with self.assertRaises(ValueError):
+                            frames.frame(fd, 0)
+                        self.assertIn(b'automatic conversion is disabled', frames.decoder.errors)
+                        self.assertFalse(frames.decoder.pending)
+                        self.assertFalse(frames.cache)
+                    finally:
+                        frames.close()
+        finally:
+            os.close(fd)
 
     @unittest.skipUnless(os.environ.get('SCREENSAFE_TEST_RENDER_NODE'),'explicit physical GPU required')
     def test_hardware_delivery_preserves_seeks_neighbors_and_loop_pixels(self):
@@ -248,8 +292,8 @@ print(json.dumps({'controls':controls.decode(),'pixels':len(data)}))
             with self.assertRaises(FileExistsError):ssv2.import_video(self.source,p)
             self.assertEqual(p.read_bytes(),b'keep');p.unlink()
             original=ssv2.media.output_chunks
-            def broken(fd,command,seconds):
-                if command[0].endswith('ffprobe'):yield from original(fd,command,seconds)
+            def broken(fd,command,seconds,**kwargs):
+                if command[0].endswith('ffprobe'):yield from original(fd,command,seconds,**kwargs)
                 else:yield b'invalid encoded stream'
             with patch.object(ssv2.media,'output_chunks',broken):
                 with self.assertRaises(ValueError):ssv2.import_video(self.source,p)

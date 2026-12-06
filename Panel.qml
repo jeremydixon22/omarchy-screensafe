@@ -100,7 +100,11 @@ Panel {
     if (root.settingsPath !== "") {
       var page = ["delay", "tabs", "enable", "settings:back", "settings:live"]
       if (root.settingsPhotos >= 0) page.push("settings:photos")
-      if (root.settingsVideos >= 0) page.push("settings:videos")
+      if (root.settingsVideos >= 0) {
+        page.push("settings:videos")
+        if (root.videoConvertActionable) page.push("settings:convert-videos")
+        page.push("settings:auto-convert-videos")
+      }
       for (var s = 0; s < root.scrollingSettingsDecl.length; s++) {
         var declaration = root.scrollingSettingsDecl[s]
         if (!root.settingActive(declaration)) continue
@@ -347,6 +351,15 @@ Panel {
     root.svc.openPhotosFolder()
   }
   readonly property int settingsVideos: settingsPath !== "" && svc ? svc.videosOf(settingsPath) : -1
+  readonly property bool videoConvertActionable: !!root.svc && (root.svc.videoConverting ||
+    (root.svc.videoPending > 0 && !root.svc.videoLibraryFull && root.svc.videoImportAllowed))
+  Timer {
+    interval: 10000
+    repeat: true
+    triggeredOnStart: true
+    running: root.opened && root.tab === "screensaver" && root.settingsVideos >= 0 && !!root.svc
+    onTriggered: root.svc.scanVideos(false)
+  }
   function openVideos() {
     if (!root.svc) return
     root.close()
@@ -444,6 +457,8 @@ Panel {
     else if (row === "settings:live") { if (svc) svc.setLivePreviews(!root.liveOn) }
     else if (row === "settings:photos") openPhotos()
     else if (row === "settings:videos") openVideos()
+    else if (row === "settings:convert-videos") { if (svc && root.videoConvertActionable) svc.convertVideos() }
+    else if (row === "settings:auto-convert-videos") { if (svc) svc.setVideoAutoConvert(!svc.videoAutoConvert) }
     else if (row === "overlay:reset") { if (svc) svc.resetOverlay() }
     else if (row === "settings:reset") { if (svc) svc.resetSettings(root.settingsPath) }
     else if (row.indexOf("set:") === 0) stepSetting(row.slice(4), 1, true)
@@ -542,6 +557,8 @@ Panel {
           root.setTab(["screensaver", "settings", "about"][( ["screensaver", "settings", "about"].indexOf(root.tab) + (dx > 0 ? 1 : 2)) % 3])
         } else if (dx !== 0 && root.rows[root.cursor] === "settings:tabs") {
           root.setSettingsTab(root.settingsTab === "overlay" ? "performance" : "overlay")
+        } else if (dx !== 0 && root.rows[root.cursor] === "settings:auto-convert-videos" && root.svc) {
+          root.svc.setVideoAutoConvert(dx > 0)
         } else if (dx !== 0 && root.rows[root.cursor].indexOf("set:") === 0) {
           root.stepSetting(root.rows[root.cursor].slice(4), dx > 0 ? 1 : -1, false)
         } else if (dx !== 0 && root.rows[root.cursor].indexOf("color:") === 0) {
@@ -1000,8 +1017,7 @@ Panel {
                 RowText {
                   Layout.fillWidth: true
                   title: "Your videos"
-                  detail: root.settingsVideos === 0 ? "None yet: import a clip into ~/Videos/Screensaver"
-                    : root.settingsVideos + (root.settingsVideos === 1 ? " video" : " videos") + " in ~/Videos/Screensaver"
+                  detail: "~/Videos/Screensaver"
                 }
 
                 Text {
@@ -1012,6 +1028,34 @@ Panel {
                   Layout.alignment: Qt.AlignVCenter
                 }
               }
+            }
+
+            VideoLibraryRow {
+              visible: root.settingsVideos >= 0
+              row: "settings:convert-videos"
+              canActivate: root.videoConvertActionable
+              title: root.svc && root.svc.videoConverting ? "Cancel conversion" : "Convert videos"
+              detail: {
+                if (!root.svc) return ""
+                if (root.svc.videoConverting) return root.svc.videoImportProgress
+                if (root.svc.videoLibraryFull) return "The library holds up to 32 clips."
+                if (root.svc.videoImportResult !== "") return root.svc.videoImportResult
+                var pending = root.svc.videoPending
+                if (pending > 0) return pending + (pending === 1 ? " video ready to convert" : " videos ready to convert")
+                return "Copy MP4, MOV, M4V, AVI, MKV or WebM files into the Videos folder."
+              }
+              progress: root.svc && root.svc.videoConverting ? root.svc.videoImportPercent : -1
+              onActivated: root.svc.convertVideos()
+            }
+
+            VideoLibraryRow {
+              visible: root.settingsVideos >= 0
+              row: "settings:auto-convert-videos"
+              title: "Automatically convert videos"
+              detail: "Convert new videos on external power."
+              toggle: true
+              checked: !!root.svc && root.svc.videoAutoConvert
+              onActivated: root.svc.setVideoAutoConvert(!root.svc.videoAutoConvert)
             }
 
             PanelSeparator { foreground: root.foreground }
@@ -1463,6 +1507,65 @@ Panel {
         font.family: root.fontFamily
         font.pixelSize: Style.font.body
         Layout.alignment: Qt.AlignVCenter
+      }
+    }
+  }
+
+  component VideoLibraryRow: CursorSurface {
+    id: videoLibraryRow
+    property string row
+    property string title
+    property string detail
+    property bool canActivate: true
+    property bool toggle: false
+    property bool checked: false
+    property int progress: -1
+    signal activated()
+
+    width: parent ? parent.width : 0
+    hasCursor: root.at(row)
+    foreground: root.foreground
+    implicitHeight: visible ? videoDetails.implicitHeight + Style.spacing.rowPaddingX : 0
+    onHasCursorChanged: if (hasCursor) root.revealInPage(videoLibraryRow)
+
+    MouseArea {
+      id: videoLibraryHover
+      anchors.fill: parent
+      enabled: videoLibraryRow.canActivate
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onPositionChanged: function(mouse) { root.pointFrom(videoLibraryHover, mouse, videoLibraryRow.row) }
+      onClicked: videoLibraryRow.activated()
+    }
+    ColumnLayout {
+      id: videoDetails
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      spacing: Style.space(5)
+      RowLayout {
+        RowText { Layout.fillWidth: true; title: videoLibraryRow.title; detail: videoLibraryRow.detail }
+        ToggleSwitch {
+          visible: videoLibraryRow.toggle
+          checked: videoLibraryRow.checked
+          foreground: root.foreground
+          onHovered: function(on) { if (on) root.hoverPoint(videoLibraryRow.row) }
+          onToggled: videoLibraryRow.activated()
+        }
+      }
+      Rectangle {
+        id: videoProgressTrack
+        visible: videoLibraryRow.progress >= 0
+        Layout.fillWidth: true
+        Layout.preferredHeight: Math.max(2, Style.space(3))
+        color: Qt.alpha(root.foreground, 0.2)
+        Rectangle {
+          width: videoProgressTrack.width * Math.max(0, videoLibraryRow.progress) / 100
+          height: videoProgressTrack.height
+          color: root.foreground
+        }
       }
     }
   }

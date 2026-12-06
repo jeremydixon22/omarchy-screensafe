@@ -8,12 +8,13 @@ function fn(name) {
   const end = source.indexOf('\n  }', start)+4;
   return source.slice(start, end);
 }
-const logs = [], launches = [];
-const context = {Date, JSON, diagnosticProc:{running:true}, rendererErr:{over:false}, root:{
+const logs = [], launches = [], checks = [];
+const context = {Date, JSON, diagnosticProc:{running:true}, rendererErr:{over:false}, lockProc:{running:false}, root:{
   diagnosticQueue:[], diagnosticSerial:0, token:'s-test', diagnosticsState:'idle',
   recordDiagnostic:(...args)=>logs.push(args), failureReason:null,
   launching:'/videos', resolvedPack:()=>'/videos', defaultPack:'/omarchy',
   videosOf:()=>1, nameOf:()=> 'Videos', launch:path=>launches.push(path),
+  checkPlaybackLock:purpose=>checks.push(purpose),
   fromIdle:true, rendererSession:'s-1', rendererStartedAt:1,
 }};
 vm.createContext(context);
@@ -23,7 +24,11 @@ const cause = 'screensafe: video frame 17 failed: SSVv2 pixel stream ended early
 const errors = `${cause}\n{"ssv2":{"failures":0}}\nscreensafe-video: decoder channel disconnected before renderer exit\n`;
 assert.equal(context.failureReason(errors), cause.replace('screensafe: ',''));
 vm.runInContext(fn('rendererExited'), context);
+vm.runInContext(fn('fallbackLockResult'), context);
 context.rendererExited(3, errors);
+assert.deepEqual(checks, ['fallback']);
+assert.deepEqual(launches, []);
+context.fallbackLockResult(true);
 assert.deepEqual(launches, ['/omarchy']);
 assert.equal(logs[0][6], errors, 'capture stderr before fallback resets the process buffer');
 assert.match(context.root.problem, /pixel stream ended early/);
@@ -32,6 +37,7 @@ for(const code of [0,15,130,143]) {
   assert.equal(launches.length,0,'cancellation must never trigger fallback');
 }
 launches.length=0;context.rendererExited(2, errors);
+context.fallbackLockResult(true);
 assert.equal(launches[0], '/omarchy','hardware/broker startup errors also fall back');
 context.root.recordDiagnostic=null;
 vm.runInContext(fn('recordDiagnostic'), context);

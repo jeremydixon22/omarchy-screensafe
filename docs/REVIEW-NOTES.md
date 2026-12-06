@@ -2,7 +2,7 @@
 
 ## 0.6.1 development diagnostics
 
-The 0.6.1-dev.4 test build is separate from the published 0.6.0 snapshot. The service invokes a fixed-purpose Python writer asynchronously for bounded start, exit and recovery records. SECURITY.md documents the fixed private state directory, three-file/3 MiB rotation, schema and size limits, nonblocking lock, deadlines, file checks and redaction.
+ScreenSafe 0.6.1 adds private, rotating playback diagnostics. The service invokes a fixed-purpose Python writer asynchronously for bounded start, exit and recovery records. SECURITY.md documents the fixed private state directory, three-file/3 MiB rotation, schema and size limits, nonblocking lock, deadlines, file checks and redaction.
 
 Rust retains the first decoder transport error across queued requests and leaves the live rendering loop on video failure. The broker preserves renderer exit codes, bounds abnormal disconnect cleanup, and recovers bounded codec stderr/exit status. The service selects the actionable failure rather than trailing counters, uses live fallback without automatic preparation, and keeps deliberate cancellation quiet. Changing Rust bytes invalidates earlier prepared approvals. Rebuilt renderer binaries and exact-commit CI/provenance must accompany this development build; the six native helpers are unchanged.
 
@@ -38,7 +38,7 @@ node tests/marketplace-baseline.mjs --marketplace=path/to/omarchy-plugin-marketp
 
 ## What runs
 
-For this update, distinguish three paths: ordinary guarded Rust rendering (including `.ssv` Videos), explicit MP4 import, and opt-in prepared procedural playback. The MP4 importer uses Omarchy's FFmpeg/ffprobe through the bundled resource-limit launcher and bundled Bubblewrap. Prepared playback uses the trusted controller, Waylandless GPU worker and Rust-only Wayland presenter. Both Python controllers follow parent pidfds; shell-managed playback also ends on control EOF. No component receives author-supplied commands, native shaders or approvals.
+The three paths are ordinary guarded Rust rendering (including `.ssv` Videos), personal video import, and opt-in prepared procedural playback. Personal import can be started manually or enabled automatically on external power through its own Videos setting. The video importer uses Omarchy's FFmpeg and ffprobe through the bundled resource-limit launcher and Bubblewrap. Prepared playback uses the trusted controller, Waylandless GPU worker and Rust-only Wayland presenter. The shell's Python controllers follow parent pidfds. Shell-managed playback also ends on control EOF. Each command and its arguments are chosen by trusted application code.
 
 | Program | Started by | When | Arguments | Environment | Ends |
 |---|---|---|---|---|---|
@@ -57,6 +57,7 @@ The table describes renderer subcommands. Catalog and thumbnails are launched th
 | Program | Started by | Purpose and input | Boundary |
 |---|---|---|---|
 | `/usr/bin/python3 tools/videos/play_v2.py` | Service | Fixed renderer command; selected software or H.264 hardware policy | Owns the inherited decoder channel; no codec parsing in the shell |
+| `/usr/bin/python3 tools/videos/library.py` | Service | Metadata scan or one manual/opt-in batch in the fixed personal Videos folder | Pinned directory, local read-only input, CPU-only importer, bounded counters and atomic `.ssv` publication |
 | `/usr/bin/python3 cache/manager.py` | Service | Status, explicit preparation/clear/trim, or full-screen playback with the prepared option enabled | Private cache; exact source/profile identity; live fallback; parent/control-pipe lifetime |
 | Bundled `screensafe-media-$ARCH` and `screensafe-sandbox-$ARCH`, system FFmpeg/ffprobe | Trusted media/preparation controllers | Fixed conversion/probe/decode commands, selected read-only input descriptors, bounded raw pixels | Resource-limited namespace cage and fixed media seccomp policy; no host network/home/display |
 | Bundled `screensafe-cache-$ARCH` | Prepared controller through the sandbox | One normalized sealed video and selected render node; fixed verify/serve protocol | Private namespaces, one identity-checked PCI node/eight metadata files, all-thread execution and no-new-sockets filter |
@@ -134,7 +135,7 @@ Only overlay display preferences are saved, in the plugin's own `shell.json` ent
 
 ## Videos (0.6.0)
 
-The fixed videos folder holds prepared `.ssv` files. Video is normalized by a separate, isolated importer; the shell never invokes a video decoder on a contributed pack or plays arbitrary URLs. The retained-descriptor reader, decode/cache limits, device art, CRT sampling and unchanged combined-frame flash guard are described in [VIDEO-PROTOTYPE.md](VIDEO-PROTOTYPE.md). Videos metadata and its fixed folder join the existing photo inputs; neither introduces system readings into pack expressions.
+The fixed personal folder has one path for panel imports. While the session is unlocked, the panel can convert local MP4, MOV, M4V, AVI, MKV and WebM using the same CPU-only sandbox as explicit CLI import. A fixed extension-to-demuxer mapping prevents format autodetection. The MOV family has external data references disabled. The default-off automatic setting permits a metadata scan once a minute on an eligible desktop session and starts conversion only on known external power. Both panel modes pin the directory and selected input, limit concurrent work and storage, and publish completed `.ssv` files atomically alongside their originals. The worker receives one read-only media descriptor. Contributed pack data cannot select import paths or trigger the importer. The retained-descriptor reader, decoding limits, and combined-frame flash guard are described in [the Videos documentation](VIDEO-PROTOTYPE.md).
 
 ## Theme/custom color controls (0.6.0)
 
