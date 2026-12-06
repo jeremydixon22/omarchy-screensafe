@@ -6,7 +6,7 @@
 
 - **Toolchain:** Rust 1.97.0, pinned in [`renderer/rust-toolchain.toml`](../renderer/rust-toolchain.toml) with both targets, using its own musl C library and its own linker (`rust-lld`). Nothing from the build machine's system toolchain goes into the executable.
 - **Dependencies:** every crate is pinned by version and checksum in [`renderer/Cargo.lock`](../renderer/Cargo.lock), and the build refuses to change it (`--locked`). The crates and their licenses are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
-- **Paths:** the checkout, Cargo and rustup folders are rewritten to fixed names (`--remap-path-prefix`), so where you build doesn't change the bytes.
+- **Paths:** the build rewrites checkout, Cargo and rustup paths to fixed names using `--remap-path-prefix`. Standard-library call sites use the compiler's canonical paths even when the optional `rust-src` component is installed.
 - **Output:** static executables for `x86_64-unknown-linux-musl` (position-independent) and `aarch64-unknown-linux-musl`, built with one codegen unit and link-time optimization. They are stripped of symbols and have no build ID, so they link nothing from the system they run on.
 - **Page sizes:** the ARM build's segments are aligned to 64 KiB, so it loads on kernels with 4, 16 and 64 KiB pages, including Asahi Linux on Apple silicon.
 

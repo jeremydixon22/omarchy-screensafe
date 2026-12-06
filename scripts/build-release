@@ -15,12 +15,18 @@ cargo_home=${CARGO_HOME:-$HOME/.cargo}
 rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
 target_dir=${CARGO_TARGET_DIR:-$root/renderer/target}
 
+cd "$root/renderer"
+sysroot=$(rustc --print sysroot)
+rustc_commit=$(rustc --version --verbose | sed -n 's/^commit-hash: //p')
+
 export SOURCE_DATE_EPOCH=0
 export CARGO_INCREMENTAL=0
+# rust-src can restore local paths for standard-library call sites. Keep
+# their canonical compiler paths for builds with and without that component.
 export RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes -C target-feature=+crt-static -C link-arg=--build-id=none \
---remap-path-prefix=$root=/screensafe --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup"
+--remap-path-prefix=$root=/screensafe --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup \
+--remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$rustc_commit"
 
-cd "$root/renderer"
 mkdir -p "$out"
 for arch in x86_64 aarch64; do
   target=$arch-unknown-linux-musl
