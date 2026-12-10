@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/jeremydixon22/omarchy-screensafe/actions/workflows/ci.yml"><img src="https://github.com/jeremydixon22/omarchy-screensafe/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/version-0.6.1-9ece6a" alt="Version 0.6.1">
+  <img src="https://img.shields.io/badge/version-0.6.2-9ece6a" alt="Version 0.6.2">
   <img src="https://img.shields.io/badge/Omarchy-4-9ece6a" alt="Omarchy 4">
   <img src="https://img.shields.io/badge/license-MIT-9ece6a" alt="MIT license">
 </p>
@@ -27,6 +27,8 @@ A screensaver in ScreenSafe is a **pack**: a folder with a `screensafe.toml` and
 - **Bounded and confined.** A checked data format, a confined renderer, and final-frame flash checks with [documented limits](SECURITY.md#flashing).
 
 **New in 0.6.0:** more efficient expression and sprite rendering, optional prepared playback, local videos with Film/CRT/Flatscreen styles, Seasons and Clockwork, theme swatches and custom colors, and an optional information overlay. [Performance measurements](docs/PERFORMANCE.md) separate drawing gains, cache savings and the cost of stronger flash analysis.
+
+**New in 0.6.2** · Qt 6.12 palette compatibility and left/right bar layout fixes for Omarchy 4.5 and later.
 
 **New in 0.6.1** · Videos supports manual and opt-in automatic conversion of MP4, MOV, M4V, AVI, MKV and WebM. Hardware H.264 playback moves frame downloads onto FFmpeg's decoder thread to address an intermittent crash. ScreenSafe checks the lock state again before showing a fullscreen fallback and keeps private, rotating playback diagnostics.
 

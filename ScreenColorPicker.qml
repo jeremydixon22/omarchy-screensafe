@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "ColorModel.js" as ColorModel
 
@@ -10,7 +11,7 @@ Item {
   id: picker
   property real value: 0
   property var swatches: []
-  property color foreground: Color.foreground
+  property color foreground: Commons.Color.foreground
   property string fontFamily: Style.font.family
   property string cursorChannel: ""
   property bool selected: false

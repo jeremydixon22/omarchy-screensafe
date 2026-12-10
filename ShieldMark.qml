@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import qs.Commons
+import qs.Commons as Commons
 
 // ScreenSafe's mark: a shield with three points along its top, coming to a point at the bottom, with a section
 // sign (§) cut through it. It takes the theme's accent, its left half a shade lighter, and the § is a hole, so
@@ -8,7 +9,7 @@ import qs.Commons
 Item {
   id: root
 
-  property color accent: Color.accent
+  property color accent: Commons.Color.accent
   property string fontFamily: Style.font.family
 
   implicitWidth: 16

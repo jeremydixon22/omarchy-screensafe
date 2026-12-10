@@ -39,6 +39,8 @@ Panel {
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property bool vertical: button.vertical
+  readonly property int barSize: button.barSize
 
   // Screensaver, Settings and About tabs. The panel reopens on the one it was left on, so someone
   // following About's links comes back to them.
@@ -466,7 +468,7 @@ Panel {
     else choose(row)
   }
 
-  implicitWidth: button.implicitWidth
+  implicitWidth: root.vertical && root.barSize > 0 ? root.barSize : button.implicitWidth
   implicitHeight: button.implicitHeight
 
   onOpenedChanged: {
@@ -518,6 +520,7 @@ Panel {
   BarIconButton {
     id: button
     anchors.fill: parent
+    clip: root.vertical
     bar: root.bar
     iconComponent: Component {
       ShieldMark {
@@ -1378,7 +1381,7 @@ Panel {
 
           Text {
             text: "󰀦"
-            color: root.bar ? root.bar.urgent : Color.urgent
+            color: root.bar ? root.bar.urgent : Commons.Color.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.heading
             Layout.alignment: Qt.AlignVCenter
@@ -1591,7 +1594,7 @@ Panel {
       textFormat: Text.PlainText
       Layout.fillWidth: true
       text: parent.detail
-      color: parent.warn ? (root.bar ? root.bar.urgent : Color.urgent) : root.dim
+      color: parent.warn ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
       elide: Text.ElideRight
